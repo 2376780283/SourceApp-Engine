@@ -1612,12 +1612,8 @@ void COptionsSubVideo::PerformLayout()
 
 	if ( m_pGammaButton )
 	{
-#ifdef ANDROID
-		m_pGammaButton->SetEnabled( false );
-#else
 		const MaterialSystem_Config_t &config = materials->GetCurrentConfigForVideoCard();
 		m_pGammaButton->SetEnabled( !config.Windowed() );
-#endif
 	}
 }
 
