@@ -34,6 +34,11 @@ on:
           - snowdrop_escape
           - swelter
           - nh2
+      android_dxvk:
+        description: 'Build optional DXVK renderer (requires the DXVK port on the selected branch)'
+        required: true
+        default: false
+        type: boolean
       android_api:
         description: 'Android API level'
         required: true
@@ -140,7 +145,7 @@ jobs:
       - name: Install system dependencies & ccache
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ccache jq
+          sudo apt-get install -y ccache jq cmake meson ninja-build patchelf
           ccache --version
           echo "CPU cores: $(nproc)"
 
@@ -186,12 +191,43 @@ jobs:
             echo "ndk_path=$CACHE_DIR" >> $GITHUB_OUTPUT
           fi
 
+      - name: Check out pinned Android DXVK
+        if: inputs.android_dxvk
+        uses: actions/checkout@v4
+        with:
+          repository: Star1xr/dxvk-native-android
+          ref: 83ff83a44173f66a04bda801c2839f8ac1764d64
+          path: .ci-dxvk
+          persist-credentials: false
+
+      - name: Check out host GLSL compiler
+        if: inputs.android_dxvk
+        uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/glslang
+          ref: e1b562a8bed273a02f30b59b66a5d499793cede5
+          path: .ci-glslang
+          persist-credentials: false
+
+      - name: Build DXVK runtime
+        if: inputs.android_dxvk
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk_path }}
+        run: |
+          cmake -S .ci-glslang -B "$RUNNER_TEMP/glslang" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF \
+            -DGLSLANG_TESTS=OFF -DENABLE_HLSL=OFF
+          cmake --build "$RUNNER_TEMP/glslang" --target glslang-standalone
+          export PATH="$RUNNER_TEMP/glslang/StandAlone:$PATH"
+          scripts/build-android-dxvk.sh .ci-dxvk "$RUNNER_TEMP/dxvk-build" "$RUNNER_TEMP/dxvk-libs"
+
       - name: Configure, Build & Install
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk_path }}
           BUILD_TYPE: ${{ inputs.build_type || 'release' }}
           ANDROID_API: ${{ inputs.android_api || '29' }}
           CURRENT_GAME: ${{ matrix.game.game }}
+          ANDROID_DXVK: ${{ inputs.android_dxvk }}
         run: |
           echo "========================================"
           echo "Building Game: $CURRENT_GAME"
@@ -204,6 +240,11 @@ jobs:
 
           INSTALL_DIR="${{ github.workspace }}/android_build_${CURRENT_GAME}"
 
+          dxvk_options=()
+          if [ "$ANDROID_DXVK" = true ]; then
+            dxvk_options+=("--android-dxvk-headers=$PWD/.ci-dxvk/include/native")
+          fi
+
           python3 ./waf configure \
             -T "$BUILD_TYPE" \
             --prefix="$INSTALL_DIR" \
@@ -211,7 +252,8 @@ jobs:
             --target=android_build \
             --disable-warns \
             --togles \
-            --build-games="$CURRENT_GAME"
+            --build-games="$CURRENT_GAME" \
+            "${dxvk_options[@]}"
 
           echo "========================================"
           echo "Starting build for $CURRENT_GAME..."
@@ -229,6 +271,33 @@ jobs:
             python3 ./waf install --strip
           else
             python3 ./waf install
+          fi
+
+      - name: Package and verify DXVK libraries
+        if: inputs.android_dxvk
+        run: |
+          export PATH="${{ steps.ndk.outputs.ndk_path }}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          libdir="${{ github.workspace }}/android_build_${{ matrix.game.game }}/lib/arm64-v8a"
+          test -s "$libdir/libshaderapidx9_vk.so"
+          install -m 0644 "$RUNNER_TEMP/dxvk-libs/libdxvk_d3d9.so" "$libdir"
+          install -m 0644 .ci-dxvk/LICENSE "$libdir/dxvk-license.txt"
+          for name in libSDL2.so libshaderapidx9.so libshaderapidx9_vk.so libtogl.so libdxvk_d3d9.so; do
+            test -s "$libdir/$name"
+            llvm-readelf -h "$libdir/$name" | grep -F AArch64
+            dynamic=$(llvm-readelf -d "$libdir/$name")
+            if grep -Eq '\(NEEDED\).*\[[^]]*/|\((RPATH|RUNPATH)\)' <<< "$dynamic"; then
+              echo "Unexpected runtime path in $name"
+              exit 1
+            fi
+          done
+          llvm-readelf -d "$libdir/libSDL2.so" | grep -F '(SONAME)' | grep -F '[libSDL2.so]'
+          for name in libshaderapidx9_vk.so libdxvk_d3d9.so; do
+            llvm-readelf -d "$libdir/$name" | grep -F '(NEEDED)' | grep -F '[libSDL2.so]'
+          done
+          llvm-readelf -d "$libdir/libdxvk_d3d9.so" | grep -F '(NEEDED)' | grep -F '[libvulkan.so]'
+          if llvm-readelf -d "$libdir/libshaderapidx9_vk.so" | grep -F '(NEEDED)' | grep -F '[libtogl.so]'; then
+            echo 'DXVK shader API unexpectedly depends on ToGL'
+            exit 1
           fi
 
       - name: Verify & List Output Artifacts

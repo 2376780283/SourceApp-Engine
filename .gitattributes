@@ -1,0 +1,2 @@
+# Patch context preserves upstream whitespace for exact git apply checks.
+tools/dxvk/*.patch -whitespace

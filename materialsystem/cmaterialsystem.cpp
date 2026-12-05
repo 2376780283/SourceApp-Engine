@@ -138,6 +138,9 @@ IShaderUtil *g_pShaderUtil = &g_MaterialSystem;
 
 #if defined(USE_SDL)
 #include "appframework/ilaunchermgr.h"
+#ifdef ANDROID_DXVK
+#include "appframework/android_render_backend.h"
+#endif
 ILauncherMgr *g_pLauncherMgr = NULL;	// set in CMaterialSystem::Connect
 #endif
 
@@ -660,6 +663,13 @@ bool CMaterialSystem::Connect( CreateInterfaceFn factory )
 	}
 
 	// Get at the interfaces exported by the shader DLL
+#if defined( ANDROID_DXVK )
+	if ( !m_ShaderAPIFactory )
+	{
+		Warning( "Could not load shader API module %s\n", m_pShaderDLL );
+		return false;
+	}
+#endif
 	g_pShaderDeviceMgr = (IShaderDeviceMgr*)m_ShaderAPIFactory( SHADER_DEVICE_MGR_INTERFACE_VERSION, 0 );
 	if ( !g_pShaderDeviceMgr )
 		return false;
@@ -2452,8 +2462,14 @@ bool CMaterialSystem::OverrideConfig( const MaterialSystem_Config_t &_config, bo
 
 	// toggle wait for vsync
 	// In GL, we just check this and it's just a function call--no need for device shenanigans.
-#if !defined( DX_TO_GL_ABSTRACTION )
-	if ( (IsX360() || !config.Windowed()) && (config.WaitForVSync() != g_config.WaitForVSync()) )
+#if !defined( DX_TO_GL_ABSTRACTION ) || defined( ANDROID_DXVK )
+	bool bVSyncNeedsReset = IsX360() || !config.Windowed();
+#ifdef ANDROID_DXVK
+	// DXVK reads the interval from D3DPRESENT_PARAMETERS, including in windowed mode.
+	// The material system itself is compiled with the GLES abstraction enabled.
+	bVSyncNeedsReset = AndroidUsesDXVK();
+#endif
+	if ( bVSyncNeedsReset && (config.WaitForVSync() != g_config.WaitForVSync()) )
 	{
 #		if ( !defined( _X360 ) )
 		{

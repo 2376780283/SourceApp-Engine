@@ -1,0 +1,69 @@
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 83ea1a6..060b61c 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -4,6 +4,29 @@
+ 
+ #include "d3d9_hud.h"
+ 
++#if defined(__ANDROID__) && defined(DXVK_NATIVE)
++#include <SDL.h>
++#include <atomic>
++
++namespace {
++  std::atomic<uint64_t> androidSurfaceGeneration { 0 };
++
++  int watchAndroidSurface(void*, SDL_Event* event) {
++    if (event->type == SDL_APP_DIDENTERFOREGROUND ||
++        (event->type == SDL_WINDOWEVENT &&
++         (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
++          event->window.event == SDL_WINDOWEVENT_RESTORED)))
++      androidSurfaceGeneration.fetch_add(1, std::memory_order_relaxed);
++    return 1;
++  }
++
++  struct AndroidSurfaceWatch {
++    AndroidSurfaceWatch() { SDL_AddEventWatch(watchAndroidSurface, nullptr); }
++    ~AndroidSurfaceWatch() { SDL_DelEventWatch(watchAndroidSurface, nullptr); }
++  };
++}
++#endif
++
+ namespace dxvk {
+ 
+ #ifndef DXVK_NATIVE
+@@ -277,6 +300,19 @@ namespace dxvk {
+       window    = hDestWindowOverride;
+ 
+     bool recreate = false;
++#if defined(__ANDROID__) && defined(DXVK_NATIVE)
++    static AndroidSurfaceWatch surfaceWatch;
++    const auto generation = androidSurfaceGeneration.load(std::memory_order_relaxed);
++    if (generation != m_androidSurfaceGeneration) {
++      // SDL_Window* survives Android Surface destruction. A new swap chain on
++      // the old VkSurfaceKHR can still target the abandoned native window.
++      m_device->waitForSubmission(&m_presentStatus);
++      m_device->waitForIdle();
++      m_presenter = nullptr;
++      m_androidSurfaceGeneration = generation;
++      Logger::info("D3D9: Recreating Android Vulkan surface after foreground/restore");
++    }
++#endif
+     recreate   |= m_presenter == nullptr;
+     recreate   |= window != m_window;    
+     recreate   |= m_dialog != m_lastDialog;
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index 88953b2..d64813e 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -119,6 +119,10 @@ namespace dxvk {
+     bool                      m_dialog;
+     bool                      m_lastDialog = false;
+ 
++#if defined(__ANDROID__) && defined(DXVK_NATIVE)
++    uint64_t                  m_androidSurfaceGeneration = 0;
++#endif
++
+     HWND                      m_window   = nullptr;
+     HMONITOR                  m_monitor  = nullptr;
+ 
