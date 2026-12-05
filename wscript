@@ -316,6 +316,9 @@ def options(opt):
 	grp.add_option('--togles', action = 'store_true', dest = 'TOGLES', default = False,
 		help = 'build engine with ToGLES [default: %default]')
 
+	grp.add_option('--android-dxvk-headers', action = 'store', dest = 'ANDROID_DXVK_HEADERS', default = '',
+		help = 'build the optional Android arm64 DXVK shader API with DXVK-native include/native headers')
+
 	# TODO(nillerusr): add wscript for opus building
 	grp.add_option('--enable-opus', action = 'store_true', dest = 'OPUS', default = False,
 		help = 'build engine with Opus voice codec [default: %default]')
@@ -459,6 +462,17 @@ def configure(conf):
 		conf.load('force_32bit')
 
 	define_platform(conf)
+
+	conf.env.ANDROID_DXVK_HEADERS = ''
+	if conf.options.ANDROID_DXVK_HEADERS:
+		if conf.env.DEST_OS != 'android' or conf.env.DEST_CPU not in ('aarch64', 'arm64') or not (conf.env.SDL and conf.env.TOGLES and conf.env.GL):
+			conf.fatal('--android-dxvk-headers requires an Android arm64 SDL client build with --togles')
+		dxvk_headers = os.path.abspath(conf.options.ANDROID_DXVK_HEADERS)
+		for header in ('windows/windows.h', 'directx/d3d9.h'):
+			if not os.path.isfile(os.path.join(dxvk_headers, header)):
+				conf.fatal('Missing DXVK-native header: ' + os.path.join(dxvk_headers, header))
+		conf.env.ANDROID_DXVK_HEADERS = dxvk_headers
+		conf.env.append_unique('DEFINES', 'ANDROID_DXVK')
 
 	if conf.env.TOGLES:
 		projects['game'] += ['togles']

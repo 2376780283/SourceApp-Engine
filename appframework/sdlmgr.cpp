@@ -10,6 +10,7 @@
 #endif
 
 #include "appframework/ilaunchermgr.h"
+#include "appframework/android_render_backend.h"
 #include "inputsystem/ButtonCode.h"
 
 #include "togl/rendermechanism.h"
@@ -588,6 +589,10 @@ InitReturnVal_t CSDLMgr::Init()
 			Error( "SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError() );
 
 #if defined( DX_TO_GL_ABSTRACTION )
+#if defined( ANDROID_DXVK )
+		if ( !AndroidUsesDXVK() )
+#endif
+		{
 		if ( CommandLine()->FindParm( "-gl_debug" ) )
 		{
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG );
@@ -609,6 +614,7 @@ InitReturnVal_t CSDLMgr::Init()
 		if (SDL_GL_LoadLibrary(NULL) == -1)
 			Error( "SDL_GL_LoadLibrary(NULL) failed: %s", SDL_GetError() );
 #endif
+		}
 #endif
 	}
 
@@ -674,6 +680,18 @@ InitReturnVal_t CSDLMgr::Init()
 	m_flPrevGLSwapWindowTime = 0.0f;
 
 	memset(m_pixelFormatAttribs, '\0', sizeof (m_pixelFormatAttribs));
+
+#if defined( ANDROID_DXVK )
+	if ( AndroidUsesDXVK() )
+	{
+		uint width = 1280, height = 720, refresh = 0;
+		GetNativeDisplayInfo( -1, width, height, refresh );
+		if ( !CreateHiddenGameWindow( "", width, height ) )
+			return INIT_FAILED;
+		SDL_HideWindow( m_Window );
+		return INIT_OK;
+	}
+#endif
 
 	int *attCursor = m_pixelFormatAttribs;
 
@@ -853,7 +871,10 @@ void CSDLMgr::Shutdown()
 		DestroyGameWindow();
 	}
 
-	SDL_GL_UnloadLibrary();
+#if defined( ANDROID_DXVK )
+	if ( !AndroidUsesDXVK() )
+#endif
+		SDL_GL_UnloadLibrary();
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
@@ -934,10 +955,16 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	sdl_displayindex_fullscreen.SetValue( -1 );
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	// Set up GL context...
-	const int *attrib = m_pixelFormatAttribs;
-	for (int i = 0; i < m_pixelFormatAttribCount; i++, attrib += 2)
-		SDL_GL_SetAttribute((SDL_GLattr) attrib[0], attrib[1]);
+	bool useDXVK = false;
+#if defined( ANDROID_DXVK )
+	useDXVK = AndroidUsesDXVK();
+#endif
+	if ( !useDXVK )
+	{
+		const int *attrib = m_pixelFormatAttribs;
+		for (int i = 0; i < m_pixelFormatAttribCount; i++, attrib += 2)
+			SDL_GL_SetAttribute((SDL_GLattr) attrib[0], attrib[1]);
+	}
 #endif
 
 	// no window yet? Create one now!
@@ -947,12 +974,12 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	int y = SDL_WINDOWPOS_CENTERED;
 	int flags = SDL_WINDOW_HIDDEN;
 #if defined( DX_TO_GL_ABSTRACTION )
-	flags |= SDL_WINDOW_OPENGL;
+	flags |= useDXVK ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL;
 #endif
 	m_Window = SDL_CreateWindow( pTitle, x, y, width, height, flags );
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	if ( ( m_Window == NULL ) && m_bRequestSRGB )
+	if ( ( m_Window == NULL ) && !useDXVK && m_bRequestSRGB )
 	{
 		// SDL's EGL backend refuses to create the surface when the sRGB-capable
 		// attribute is requested but EGL_KHR_gl_colorspace is absent.  Retry
@@ -1009,6 +1036,8 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 #endif
 
 #if defined( DX_TO_GL_ABSTRACTION )
+	if ( !useDXVK )
+	{
 	m_GLContext = SDL_GL_CreateContext(m_Window);
 	if (m_GLContext == NULL)
 		Error( "Failed to create GL context: %s", SDL_GetError() );
@@ -1085,6 +1114,7 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	SDL_GL_SwapWindow(m_Window);
 	gGL->glClear(GL_COLOR_BUFFER_BIT);
 	SDL_GL_SwapWindow(m_Window);
+	}
 #endif // DX_TO_GL_ABSTRACTION
 
 	m_WindowWidth = width;
@@ -1111,6 +1141,9 @@ PseudoGLContextPtr CSDLMgr::CreateExtraContext()
 {
 	SDLAPP_FUNC;
 
+	if ( !m_GLContext )
+		return NULL;
+
 	const int *attrib = m_pixelFormatAttribs;
 	for (int i = 0; i < m_pixelFormatAttribCount; i++, attrib += 2)
 		SDL_GL_SetAttribute((SDL_GLattr) attrib[0], attrib[1]);
@@ -1121,6 +1154,8 @@ PseudoGLContextPtr CSDLMgr::CreateExtraContext()
 void CSDLMgr::DeleteContext( PseudoGLContextPtr hContext )
 {
 	SDLAPP_FUNC;
+	if ( !hContext || !m_GLContext )
+		return;
 	Assert( (SDL_GLContext)hContext != m_GLContext );
 	
 	// Don't delete the main one.
@@ -1137,6 +1172,9 @@ void CSDLMgr::DeleteContext( PseudoGLContextPtr hContext )
 bool CSDLMgr::MakeContextCurrent( PseudoGLContextPtr hContext )
 {
 	SDLAPP_FUNC;
+
+	if ( !m_GLContext )
+		return hContext == NULL;
 
 	// We only ever have one GL context on Linux at the moment, so don't spam these calls.
 	return SDL_GL_MakeCurrent(m_Window, (SDL_GLContext)hContext ) == 0;
@@ -1355,7 +1393,7 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
 	
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, __FUNCTION__ );
 
-	if (params->m_onlySyncView)
+	if (params->m_onlySyncView || !m_GLContext)
 		return;
 
 	int swapInterval	= 0;
@@ -1755,11 +1793,18 @@ void CSDLMgr::SizeWindow( int width, int tall )
 	m_nMouseTargetY = m_WindowHeight / 2;
 	m_nWarpDelta = Max( m_WindowHeight / 3, 200 );
 
-	SDL_SetWindowSize( m_Window, width, tall );
+#if defined( ANDROID_DXVK )
+	// Preserve the Android Surface extent when changing DXVK's render resolution.
+	if ( !AndroidUsesDXVK() )
+#endif
+		SDL_SetWindowSize( m_Window, width, tall );
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
-	gGL->glScissor( 0,0, (GLsizei) width, (GLsizei) tall );
+	if ( m_GLContext )
+	{
+		gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
+		gGL->glScissor( 0,0, (GLsizei) width, (GLsizei) tall );
+	}
 #endif
 
 	// If the Window hasn't been shown yet, show it now.
@@ -2241,10 +2286,9 @@ void CSDLMgr::DecWindowRefCount()
 	if ( !m_nWindowRefCount )
 	{
 #if defined( DX_TO_GL_ABSTRACTION )
-		if ( m_Window )
+		if ( m_GLContext )
 		{
-			SDL_GL_MakeCurrent( m_Window, m_GLContext );
-		}
+		SDL_GL_MakeCurrent( m_Window, m_GLContext );
 
 		if ( gGL && m_readFBO )
 		{
@@ -2264,6 +2308,7 @@ void CSDLMgr::DecWindowRefCount()
 #endif
 
 		m_GLContext = NULL;
+		}
 #endif // DX_TO_GL_ABSTRACTION
 
 		SDL_SetWindowFullscreen(m_Window, SDL_FALSE);  // just in case.
