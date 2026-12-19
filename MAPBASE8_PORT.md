@@ -101,6 +101,38 @@ sounds, sprite material, and flashlight assets. All 10 affected client/server
 translation units passed Android ARM64 `-fsyntax-only` checks using the existing
 compilation database. Full linking and runtime validation remain outstanding.
 
+## Follow-up through upstream `3160f86a`
+
+Reviewed the follow-up range starting with `757d6d80` through upstream HEAD
+`3160f86a`, including the E:Z2 changes brought in by its merge history.
+The following source fixes are ported:
+
+- `c79893c9` lets Wilson's APC ejection response interrupt the low-clearance
+  line and gives the ejection concept priority speech status.
+- `449070d7` shortens Wilson's enemy memory while carried (10 seconds) or
+  vehicle-mounted (15 seconds), restoring the default on drop or detachment.
+- `2b2c8c17` assigns client `string_t` properties instead of copying bytes over
+  their pointer storage.
+- `1840da6a` keys NetProp caches by dynamic C++ type rather than network class
+  ID, so distinct entity classes do not share incorrect datamap offsets.
+- `95e8e3ec` bounds NetProp string reads and writes by the remaining array
+  capacity, checking the bound before dereferencing.
+- `aa8ea106` bounds client script and weapon script KeyValue string copies.
+
+CI changes (`757d6d80` and `ba18a09b`) are intentionally excluded. The E:Z1
+content-only change `dba0735a` adds `sk_zombiecop_health "150"` to
+`sp/game/mod_ez1/cfg/skill.cfg`; this repository has no corresponding game
+content directory, so it is not imported. Merge commits add no further source
+changes requiring a separate port. Existing Android/ARM64, waf and DXVK
+configuration is unchanged.
+
+All eight affected translation-unit configurations passed Android ARM64
+`-fsyntax-only` checks using the existing compilation database: both client
+and server variants of the three shared sources, plus the two server sources.
+For shared client variants absent from the database, the client compiler flags
+were reused from an existing client entry. Full linking and runtime validation
+remain outstanding.
+
 ## Validation
 
 Use the existing Android ARM64 / `entropyzero2` configuration:
