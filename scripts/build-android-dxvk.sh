@@ -35,7 +35,7 @@ fi
 
 # Start from the pinned fork checkout and require the driver and resume fixes. The reverse
 # check also lets a developer repeat the build in the same source checkout.
-for patch in reuse-partial-clear-framebuffers limit-adreno-partial-clear-submissions recreate-android-surface-on-resume; do
+for patch in reuse-partial-clear-framebuffers limit-adreno-partial-clear-submissions recreate-android-surface-on-resume native-shader-bytecode-dump diagnostic-clip-distance-toggle diagnostic-skinning-draw-capture; do
     patch_file="$engine_root/tools/dxvk/$patch.patch"
     if ! git -C "$source_dir" apply --reverse --check "$patch_file" 2>/dev/null; then
         git -C "$source_dir" apply --check "$patch_file"

@@ -1,0 +1,144 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 0000000..1111111 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <fstream>
+ #ifdef MSC_VER
+ #pragma fenv_access (on)
+ #endif
+@@ -2395,6 +2396,107 @@
+   }
+ 
+ 
++  void D3D9DeviceEx::DumpSkinningDraw(INT baseVertex, UINT minVertex,
++      UINT vertexCount, UINT startIndex, UINT primitiveCount, D3DPRIMITIVETYPE primitiveType) {
++    static const std::string path = env::getEnvVar("DXVK_DIAG_SKINNING_PATH");
++    if (path.empty() || m_skinningDumpCount >= 64 || m_state.vertexDecl == nullptr || m_state.vertexShader == nullptr)
++      return;
++    const auto* commonVs = GetCommonShader(m_state.vertexShader);
++    const auto& isgn = commonVs->GetIsgn();
++    bool hasSkinInputs = false;
++    for (uint32_t i = 0; i < isgn.elemCount; i++) {
++      const auto& semantic = isgn.elems[i].semantic;
++      hasSkinInputs |= semantic.usage == DxsoUsage::BlendWeight
++                    || semantic.usage == DxsoUsage::BlendIndices;
++    }
++    if (!hasSkinInputs)
++      return;
++    const std::string shader = commonVs->GetName();
++    // Capture at most four draws per shader, not just the first model's passes.
++    if (std::count(m_skinningDumpShaders.begin(), m_skinningDumpShaders.end(), shader) >= 4)
++      return;
++    m_skinningDumpShaders.push_back(shader);
++    const std::string prefix = str::format(path, "/skin-", m_skinningDumpCount++);
++    std::ofstream meta(prefix + ".txt");
++    if (!meta) {
++      Logger::warn(str::format("D3D9 diagnostic: cannot open ", prefix));
++      return;
++    }
++    meta << "CPU API-state snapshot, NOT GPU readback; buffer data may differ for GPU-written resources\n"
++         << "vs " << shader << "\nbaseVertex " << baseVertex << "\nminVertex " << minVertex
++         << "\nvertexCount " << vertexCount << "\nstartIndex " << startIndex
++         << "\nprimitiveCount " << primitiveCount << "\nprimitiveType " << uint32_t(primitiveType) << '\n'
++         << "vertexShaderInputs\n";
++    for (uint32_t i = 0; i < isgn.elemCount; i++) {
++      const auto& input = isgn.elems[i];
++      meta << "input " << uint32_t(input.semantic.usage) << ' ' << input.semantic.usageIndex
++           << " reg " << input.regNumber << " slot " << input.slot << '\n';
++    }
++    if (m_state.pixelShader != nullptr)
++      meta << "ps " << GetCommonShader(m_state.pixelShader)->GetName() << '\n';
++    auto write = [&](const std::string& suffix, const void* data, size_t size) {
++      std::ofstream file(prefix + suffix, std::ios::binary | std::ios::trunc);
++      file.write(reinterpret_cast<const char*>(data), size);
++      if (!file) Logger::warn(str::format("D3D9 diagnostic: write failed ", prefix, suffix));
++    };
++    write("-vs-fconst.bin", m_state.vsConsts.fConsts, sizeof(m_state.vsConsts.fConsts));
++    uint32_t streamMask = 0;
++    for (const auto& e : m_state.vertexDecl->GetElements()) {
++      meta << "element " << e.Stream << ' ' << e.Offset << ' ' << uint32_t(e.Type)
++           << ' ' << uint32_t(e.Usage) << ' ' << uint32_t(e.UsageIndex) << '\n';
++      if (e.Stream < caps::MaxStreams) streamMask |= 1u << e.Stream;
++    }
++    // 64 captures * (256 KiB vertices + 64 KiB indices + constants) bounds output.
++    size_t budget = 256 * 1024;
++    for (uint32_t i = 0; i < caps::MaxStreams; i++) {
++      if (!(streamMask & (1u << i))) continue;
++      const auto& stream = m_state.vertexBuffers[i];
++      auto* buffer = GetCommonBuffer(stream.vertexBuffer);
++      if (!buffer) continue;
++      meta << "stream " << i << " offset " << stream.offset << " stride " << stream.stride
++           << " size " << buffer->Desc()->Size << " gpuWritten " << buffer->WasWrittenByGPU();
++      const int64_t first = int64_t(baseVertex) + minVertex;
++      if (first < 0) { meta << " skipped negative vertex\n"; continue; }
++      const uint64_t offset = uint64_t(stream.offset) + uint64_t(first) * stream.stride;
++      auto slice = buffer->GetMappedSlice();
++      if (!slice.mapPtr || offset >= buffer->Desc()->Size || buffer->WasWrittenByGPU()) {
++        meta << " skipped unavailable CPU data\n"; continue;
++      }
++      const size_t size = std::min<uint64_t>(budget, std::min<uint64_t>(
++        buffer->Desc()->Size - offset, uint64_t(vertexCount) * stream.stride));
++      meta << " capturedOffset " << offset << " capturedBytes " << size << '\n';
++      write(str::format("-vb", i, ".bin"), static_cast<const char*>(slice.mapPtr) + offset, size);
++      budget -= size;
++    }
++    auto* indices = GetCommonBuffer(m_state.indices);
++    if (indices && !indices->WasWrittenByGPU()) {
++      const size_t indexSize = indices->Desc()->Format == D3D9Format::INDEX16 ? 2 : 4;
++      const uint64_t offset = uint64_t(startIndex) * indexSize;
++      auto slice = indices->GetMappedSlice();
++      if (slice.mapPtr && offset < indices->Desc()->Size) {
++        const size_t count = GenerateDrawInfo(primitiveType, primitiveCount, 1).vertexCount;
++        const size_t size = std::min<uint64_t>(64 * 1024,
++          std::min<uint64_t>(indices->Desc()->Size - offset, uint64_t(count) * indexSize));
++        uint32_t maxIndex = 0;
++        for (size_t j = 0; j + indexSize <= size; j += indexSize) {
++          uint32_t value;
++          if (indexSize == 2) {
++            uint16_t small;
++            std::memcpy(&small, static_cast<const char*>(slice.mapPtr) + offset + j, sizeof(small));
++            value = small;
++          } else {
++            std::memcpy(&value, static_cast<const char*>(slice.mapPtr) + offset + j, sizeof(value));
++          }
++          maxIndex = std::max(maxIndex, value);
++        }
++        meta << "indices width " << indexSize << " capturedOffset " << offset << " capturedBytes " << size
++             << " maxIndex " << maxIndex << " effectiveVertexMax " << (int64_t(baseVertex) + maxIndex) << '\n';
++        write("-ib.bin", static_cast<const char*>(slice.mapPtr) + offset, size);
++      }
++    }
++    Logger::info(str::format("D3D9 diagnostic: captured skinning draw ", prefix, " vs=", shader));
++  }
++
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::DrawIndexedPrimitive(
+           D3DPRIMITIVETYPE PrimitiveType,
+           INT              BaseVertexIndex,
+@@ -2411,6 +2513,7 @@
+       return S_OK;
+ 
+     PrepareDraw(PrimitiveType);
++    DumpSkinningDraw(BaseVertexIndex, MinVertexIndex, NumVertices, StartIndex, PrimitiveCount, PrimitiveType);
+ 
+     EmitCs([this,
+       cPrimType        = PrimitiveType,
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index 0000000..1111111 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -853,6 +853,11 @@
+ 
+     void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType);
+ 
++    void DumpSkinningDraw(INT baseVertex, UINT minVertex, UINT vertexCount,
++      UINT startIndex, UINT primitiveCount, D3DPRIMITIVETYPE primitiveType);
++    uint32_t m_skinningDumpCount = 0;
++    std::vector<std::string> m_skinningDumpShaders;
++
+     template <DxsoProgramType ShaderStage>
+     void BindShader(
+       const D3D9CommonShader*                 pShaderModule,

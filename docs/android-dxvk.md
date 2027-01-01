@@ -47,6 +47,43 @@ restart the process to change it. This integration does not implement a
 Package `libshaderapidx9_vk.so` and `libdxvk_d3d9.so` where the Android linker can
 resolve them. The default GLES module and `libtogl.so` remain in the bundle.
 
+## Shader diagnostics
+
+Set `DXVK_SHADER_DUMP_PATH` to an existing writable directory before starting
+DXVK. The native bytecode-dump patch exports the original D3D9 `.dxso` alongside
+the existing translated `.spv` files, named by shader key. No dumping occurs
+when the variable is unset. The directory is not created by DXVK; create it
+first using the launcher or a file manager. Restart the game process and load
+the reproducible scene so the required shaders are compiled. Export the whole
+directory together with `d3d9.log`. These files describe shaders, not per-draw
+vertex buffers or bone matrices, and alone cannot prove a driver defect.
+
+For a bounded CPU-side snapshot of hardware-skinning indexed draws, set
+`DXVK_DIAG_SKINNING_PATH` to an existing writable directory and restart. It
+captures up to 64 draws and 4 draws per vertex shader, with per-draw vertex and
+index data limits. Files are named `skin-N.txt`, `skin-N-vs-fconst.bin`,
+`skin-N-vbN.bin`, and `skin-N-ib.bin`. The text file records declaration
+streams, strides, offsets, draw ranges and shader names. It explicitly marks
+GPU-written buffers: their CPU-side data is skipped because it may not match
+the buffer the GPU used. These snapshots do not constitute GPU readback. Run the
+same broken scene with hardware skinning and export this directory plus the
+matching log.
+
+For a single-variable Android diagnostic, set
+`DXVK_DIAG_DISABLE_CLIP_DISTANCE=1` and restart the process. This skips DXSO
+user clip-distance generation; it defaults to unchanged behavior when unset.
+It is not a compatibility fix: user clip planes may render incorrectly (for
+example around water/reflections or other clipped passes). Test with hardware
+skinning (`mat_softwareskin 0`) and compare with the variable unset on the same
+device and scene. Export each run to a separate shader directory to avoid
+mixing outputs. The toggle does not disable fixed-function shader clipping.
+
+The Adreno 730 report has a repeatable `mat_softwareskin 0/1/0` correlation:
+severe NPC deformation/black appearance disappears with software skinning and
+returns with hardware skinning. Facial animation and flickering shadows remain
+unresolved. This isolates a rendering path, not a specific faulty instruction;
+software skinning is only a temporary workaround, not a complete fix.
+
 ## Compatibility and validation
 
 Start with standard HL2 VTF assets and compiled `.vcs` shaders. Runtime HLSL

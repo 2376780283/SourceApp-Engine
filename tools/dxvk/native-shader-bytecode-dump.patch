@@ -1,0 +1,20 @@
+diff --git a/src/d3d9/d3d9_shader.cpp b/src/d3d9/d3d9_shader.cpp
+index 8c717db..a68b99d 100644
+--- a/src/d3d9/d3d9_shader.cpp
++++ b/src/d3d9/d3d9_shader.cpp
+@@ -59,6 +59,15 @@ namespace dxvk {
+     Logger::debug(str::format("Compiling shader ", name));
+     
+     const std::string dumpPath = env::getEnvVar("DXVK_SHADER_DUMP_PATH");
++#ifdef DXVK_NATIVE
++    if (!dumpPath.empty()) {
++      const std::string path = str::format(dumpPath, "/", name, ".dxso");
++      std::ofstream stream(path, std::ios_base::binary | std::ios_base::trunc);
++      stream.write(reinterpret_cast<const char*>(pShaderBytecode), bytecodeLength);
++      if (!stream)
++        Logger::warn(str::format("D3D9: Failed to dump shader bytecode: ", path));
++    }
++#endif
+ #ifndef DXVK_NATIVE
+     // If requested by the user, dump both the raw DXBC
+     // shader and the compiled SPIR-V module to a file.
