@@ -33,6 +33,7 @@ def build(bld):
 
 	includes = [
 		'.',
+		'../thirdparty/adrenotools/include',
 		'android/libunwind',
 		'../public',
 		'../public/tier0',

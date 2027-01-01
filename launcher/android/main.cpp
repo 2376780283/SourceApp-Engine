@@ -15,6 +15,9 @@ Copyright (C) 2022 nillerusr
 #include "SourceApp/sourceapp_userstats.h"
 #include "SourceApp/sourceapp_android.h"
 #include <SDL.h>
+#if defined(ANDROID_DXVK) && defined(__aarch64__)
+#include "SourceApp/prepare_turnip.h"
+#endif
 
 char *LauncherArgv[512];
 char java_args[4096];
@@ -249,5 +252,9 @@ DLL_EXPORT int LauncherMainAndroid(int argc, char **argv)
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     DeclareCurrentThreadIsMainThread();
 
+#if defined(ANDROID_DXVK) && defined(__aarch64__)
+    if (!sourceapp_turnip::Prepare())
+        return EXIT_FAILURE;
+#endif
     return LauncherMain(iLastArgs, LauncherArgv);
 }
